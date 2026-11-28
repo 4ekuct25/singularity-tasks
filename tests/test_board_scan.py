@@ -90,6 +90,11 @@ class FakeServer:
         if path == "/kanban-task-status":
             self.kts_hits += 1
             self.kts_queries.append(q)
+            for p in ("statusId.in", "taskId.in"):
+                if p in q and len(q[p].split(",")) > sing.IN_LIST_MAX:
+                    raise AssertionError(
+                        f"{p}: >{sing.IN_LIST_MAX} значений — живой API "
+                        "отдаст 400 (замер 28.11, T-76fae39e)")
             items = list(self.links)
             if "statusId.in" in q:
                 want = set(q["statusId.in"].split(","))
@@ -175,6 +180,27 @@ class DeadLinkCheckTest(Base):
         self.assertEqual(dead, {})
         self.assertEqual(self.server.kts_queries, [],
                          "все задачи со связкой — dead-check не нужен вовсе")
+
+    def test_over_100_missing_chunked_union(self):
+        # Серверный лимит: in-list ≤100 значений (400, замер 28.11,
+        # T-76fae39e). 120 задач без живой связки = два батча 100/20.
+        ids = [f"TB{i:03d}" for i in range(120)]
+        self.server.links = [
+            {"id": "KTS-TB050", "taskId": "TB050", "statusId": DEAD,
+             "removed": False},
+            {"id": "KTS-TB110", "taskId": "TB110", "statusId": OTHER,
+             "removed": False},
+        ]
+        dead = sing.dead_link_check([task(i) for i in ids], {}, OWN)
+        self.assertEqual(dead, {"TB050": DEAD, "TB110": OTHER},
+                         "связки из ОБОИХ батчей видны (объединение)")
+        qs = [q for q in self.server.kts_queries if "taskId.in" in q]
+        self.assertEqual(len(qs), 2, "120 значений = два батча")
+        for q in qs:
+            self.assertLessEqual(len(q["taskId.in"].split(",")), 100,
+                                 "каждый батч ≤100 значений")
+        sent = sorted(i for q in qs for i in q["taskId.in"].split(","))
+        self.assertEqual(sent, sorted(ids), "ни одно id не потеряно между батчами")
 
 
 class PickPoolScanTest(Base):

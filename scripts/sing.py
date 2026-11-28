@@ -1112,6 +1112,28 @@ def paged(path, key, query=None, limit=None, page=PAGE_SIZE):
     return items
 
 
+IN_LIST_MAX = 100
+
+
+def in_list(path, key, param, values):
+    """in-list-запрос при серверном лимите 100 значений.
+
+    Живой замер 28.11: список >100 -> HTTP 400
+    «Filter in-list cannot contain more than 100 values». Список режется на
+    батчи по IN_LIST_MAX, результат — объединение. Батчи не пересекаются: у
+    строки ровно одно значение фильтра (её statusId/taskId), дубли на стыках
+    исключены, paged() к тому же дедуплицирует по id.
+    """
+    values = sorted(values)
+    if len(values) <= IN_LIST_MAX:
+        return paged(path, key, {param: ",".join(values)})
+    items = []
+    for i in range(0, len(values), IN_LIST_MAX):
+        items.extend(paged(path, key,
+                           {param: ",".join(values[i:i + IN_LIST_MAX])}))
+    return items
+
+
 # --------------------------------------------------------------------------- конфиг репо
 
 
@@ -2145,9 +2167,9 @@ def column_map(project_id, statuses=None, links=None):
     statuses = project_statuses(project_id) if statuses is None else statuses
     mine = {s["id"] for s in statuses}
     if links is None:
-        links = ([] if not mine else paged(
+        links = ([] if not mine else in_list(
             "/kanban-task-status", "kanbanTaskStatuses",
-            {"statusId.in": ",".join(sorted(mine))}))
+            "statusId.in", mine))
     return {link["taskId"]: link["statusId"]
             for link in links
             if not link.get("removed") and link.get("statusId") in mine}
@@ -2191,8 +2213,8 @@ def dead_link_check(tasks, cmap, own_status_ids):
     missing = [t["id"] for t in tasks if t["id"] not in cmap]
     if not missing:
         return {}
-    links = paged("/kanban-task-status", "kanbanTaskStatuses",
-                  {"taskId.in": ",".join(missing)})
+    links = in_list("/kanban-task-status", "kanbanTaskStatuses",
+                    "taskId.in", missing)
     return dead_board_links(links, own_status_ids)
 
 

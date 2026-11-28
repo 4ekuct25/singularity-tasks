@@ -6,6 +6,14 @@
 > `archive/JOURNAL-2026-11.md`, 2026-11-01 … 2026-11-07, 10 записей) —
 > история не потеряна, ищи там. Порядок записей — сверху новые.
 
+## 2026-11-28 18:32 — board: in-list батчинг под серверный лимит 100 значений (T-76fae39e)
+**Что:** `scripts/sing.py` — новый `in_list(path, key, param, values)`: in-list-запрос, список режется на батчи по `IN_LIST_MAX = 100`, результат — объединение (батчи не пересекаются: у строки ровно одно значение фильтра; `paged()` к тому же дедуплицирует по id). Переключены оба in-list-места: `column_map` (`statusId.in`) и `dead_link_check` (`taskId.in`). Root cause 400 на доске multihop (карта T-76fae39e): 610 задач, 158 без живой связки → `taskId.in` из 158 значений; `statusId.in` там — 5 (не виновник, тот же класс защиты).
+**Почему:** живой замер 28.11: `GET /kanban-task-status` с in-list >100 → HTTP 400 `{"message":"Filter in-list cannot contain more than 100 values"}` — board на проекте, где 100+ задач без связки, падал целиком; лимит в swagger не задокументирован (см. троттлинг-блок api.md — источник только замеры).
+**Как проверено:** `tests/run.py fast` — 524 OK (523+1). Регрессия `test_over_100_missing_chunked_union` (120 задач без связки = два батча 100/20; связки из ОБОИХ батчей в объединении; ни одно id не потеряно) и честность FakeServer: он теперь, как живой API, отказывает in-list >100 — тест краснеет, если батчинг перестанут шлать. Live: `sing.py board` в CWD multihop — вся доска без 400 (todo 49 / wip 2 / review 2 / done / blocked 6).
+**Откат:** `git revert` коммита.
+
+<!-- j-sess: a4c10af1-0acd-4c44-a230-900ef7df75ec -->
+
 ## 2026-11-26 21:47 — Подключил SingularityApp MCP к Qwen Code: OAuth, tools/list, read-only вызовы (T-67dea07a)
 **Что:** просьба в чате (против моей рекомендации «пользы ни в каком виде нет»): подключить MCP и посмотреть реальное использование. (1) `~/.qwen/settings.json` (user scope) — `mcpServers.singularity = { httpUrl: https://mcp.singularity-app.com/mcp, discoveryTimeoutMs: 300000 }`. (2) OAuth: по коду клиента Qwen Code авто-поток — только в интерактивной сессии (`isInteractive()`), CLI `qwen mcp reconnect --all` его не запускает (singularity падает на `401 Unauthorized` — live-подтверждение, что сервер требует auth); пользователь авторизовался в терминальном TUI (`qwen` → /mcp → singularity → Authenticate), браузер + callback `localhost:7777`, токен в `~/.qwen/mcp-oauth-tokens.json` (plaintext, 0600); `qwen mcp list` — `singularity: Connected`. (3) `references/api.md` — раздел MCP: бывшие неизвестные (поимённый `tools/list`, форма ответов) закрыты live-замером.
 
