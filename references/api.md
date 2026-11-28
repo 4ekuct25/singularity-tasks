@@ -164,7 +164,12 @@ CRUD у всех сущностей одинаковый: `GET/POST /v2/<x>`, `G
   `GET /v2/kanban-task-status?taskId=T-...`. Фильтра по колонке у `/v2/task` нет.
 - **`GET /v2/kanban-task-status` — фильтры (OpenAPI-схема, сверка 2026-11-26):**
   `taskId`, `taskId.in`, `statusId`, `statusId.in` (комма-список) и `fields`
-  (sparse: `id, modificatedDate, taskId, statusId, kanbanOrder`). `?projectId=`
+  (sparse: `id, modificatedDate, taskId, statusId, kanbanOrder`). ⚠ in-list-фильтры
+  (`taskId.in`/`statusId.in`) — серверный лимит **100 значений**: выше живой API отдаёт
+  `400 {"message":"Filter in-list cannot contain more than 100 values"}` — замер
+  2026-11-28 (T-76fae39e): 100 значений → 200, 101 → 400, оба фильтра; в OpenAPI-схеме
+  и wiki лимит не задокументирован. `sing.py` режет батчами — `in_list()`
+  (`IN_LIST_MAX = 100`). `?projectId=`
   по-прежнему НЕ поддерживается (замер: пустой список, а не отказ). Возможный
   эффект: project-scoped board-скан — `statusId.in` по id колонок проекта
   (1 запрос вместо страниц по связкам всего аккаунта); dead-связки при этом
