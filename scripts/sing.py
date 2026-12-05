@@ -4815,6 +4815,11 @@ def cmd_report(args):
 def cmd_done(args):
     cfg, _ = load_config()
     task = assert_task_allowed(args.id, cfg)
+    # Пре-условия — до любой записи: с битой привязкой (нет колонки под
+    # роль) done не должен дописывать РЕЗУЛЬТАТ и потом падать на col_id
+    # (21.11: scratch-привязка без columns — дубль РЕЗУЛЬТАТ, чистка руками).
+    role = "review" if args.review else "done"
+    target = col_id(cfg, role)
     col = task_column(args.id, cfg["projectId"])
     # Повторный `done` по закрытой карте ничего не закрывает (карта уже в
     # «Готово» и `complete` уже вызван): он только дописывает ЕЩЁ ОДИН
@@ -4852,8 +4857,7 @@ def cmd_done(args):
                           label=f"{label} ({AGENT_TAG_PREFIX}{who})",
                           what="результат")
     mark_agent(args.id, cfg, getattr(args, "agent", None))
-    role = "review" if args.review else "done"
-    move_to_column(args.id, col_id(cfg, role), project_id=cfg["projectId"])
+    move_to_column(args.id, target, project_id=cfg["projectId"])
     if not args.review:
         request("POST", f"/task/{args.id}/complete")
     print(f"{task_head(args.id, task)} — "
