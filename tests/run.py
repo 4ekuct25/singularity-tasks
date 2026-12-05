@@ -61,7 +61,7 @@ GROUPS = {"fast": ["test_pure", "test_retry", "test_claim", "test_json",
                    "test_edit", "test_logs", "test_throttle_fallback",
                    "test_limits", "test_ready", "test_install",
                    "test_fix_split_board", "test_mon_apply",
-                   "test_board_scan"],
+                   "test_board_scan", "test_run_preflight"],
           "live": ["test_live"]}
 SWEEP_PREFIX = "zz-selftest-"
 LOG_DIR = os.path.join(HERE, "logs")
@@ -300,6 +300,33 @@ def run_slow():
                             os.path.join(REPO, "tools", "check-retry.py")]) == 0
 
 
+def live_preflight(run=subprocess.run):
+    """Проба троттлинга перед live-блоком: один `GET /project` — ПЕРВАЯ
+    операция набора (черновой проект создаётся на этой же ручке), поэтому
+    закрытое окно ловится за секунду, а не после ~9 минут и 38/38 падений
+    (замер 11-17: второй прогон встык упал в 429 целиком, окно ~7 часов).
+
+    429 — окно закрыто: блок не гоняется, вердикта нет (развилка, а не
+    регрессия — повторить, когда окно откроется), лог падения не пишется
+    (не упало ничего). Прочие отказы — проба не решает: причину в логе
+    назовёт сам набор (env_refusals); retry-политику request() это не меняет.
+    """
+    p = run([sys.executable, support.SING, "projects", "--json"],
+            capture_output=True, text=True)
+    if p.returncode == 0:
+        return True
+    first = next((ln.strip() for ln in p.stderr.splitlines() if ln.strip()),
+                 f"код выхода {p.returncode}")
+    if "HTTP 429" in p.stderr:
+        print(f"проба троттлинга: {first}")
+        print("окно троттлинга (429) — live-прогон не выполнен, попробуй "
+              "позже: набор не запускался, вердикта нет.")
+        return False
+    print(f"проба троттлинга: {first} — продолжаю: среду разбирает сам набор "
+          "(env_refusals)")
+    return True
+
+
 def drafts():
     sing = support.load_sing("sing_sweep")
     zz = support.load_tool("zz-project.py")
@@ -356,13 +383,18 @@ def main():
         ok &= run_slow()
     if group in ("live", "all"):
         print("\n=== live: живой трекер, черновой подпроект zz- ===")
-        try:
-            ok &= run_group(GROUPS["live"], verbosity, label="live")
-        finally:
-            # Страховка поверх tearDownModule: если прогон убили посреди уборки,
-            # черновик этого набора не должен пережить команду.
-            if not cmd_sweep():
-                ok = False
+        if live_preflight():
+            try:
+                ok &= run_group(GROUPS["live"], verbosity, label="live")
+            finally:
+                # Страховка поверх tearDownModule: если прогон убили посреди
+                # уборки, черновик этого набора не должен пережить команду.
+                if not cmd_sweep():
+                    ok = False
+        else:
+            # Окно закрыто до запуска: черновика у набора нет, подметать
+            # нечего (чужие черновики подметёт следующий живой прогон).
+            ok = False
     return 0 if ok else 1
 
 
