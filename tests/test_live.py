@@ -485,6 +485,25 @@ class CycleTest(LiveBase):
         self.assertEqual(self.checked(tid), 1)
         self.assertIn(f"РЕЗУЛЬТАТ (agent:{AGENT})", self.note_of(tid))
 
+    def test_second_done_on_a_closed_card_refuses_before_writing(self):
+        """Повторный `done` по закрытой карте — отказ ДО записи (T-2e0394ac):
+        заметка не тронута, подсказка — на `report`. Рецидив трижды: 10-17
+        (четыре РЕЗУЛЬТАТ-блока), 17.11 (bloat в 429-окно), 19.11 (повторный
+        done после компакции). Моковое окно — tests/test_done_closed."""
+        tid = self.make_task("zz: двойной done")
+        self.cli("start", tid, "--plan", "плана на шаг")
+        self.cli("done", tid, "--report", "готово, проверено")
+        self.assertEqual(self.column_of(tid), "done")
+        self.assertEqual(self.checked(tid), 1)
+        p = self.cli("done", tid, "--report", "дубль результата", expect=1)
+        self.assertIn("уже закрыта", p.stderr)
+        self.assertIn("sing.py report", p.stderr)
+        note = self.note_of(tid)
+        self.assertEqual(note.count(f"РЕЗУЛЬТАТ (agent:{AGENT})"), 1,
+                         "дописан второй РЕЗУЛЬТАТ-блок")
+        self.assertNotIn("дубль результата", note,
+                         "заметка тронута при отказе")
+
     def test_bare_task_id_in_done_report_gets_a_link(self):
         """Живой путь: голый id задачи в --report не доезжает до карточки
         без ссылки — механизм дописывает её в точке, где текст становится

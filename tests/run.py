@@ -58,7 +58,8 @@ sys.path.insert(0, HERE)
 import support  # noqa: E402
 
 GROUPS = {"fast": ["test_pure", "test_retry", "test_claim", "test_json",
-                   "test_edit", "test_logs", "test_throttle_fallback",
+                   "test_edit", "test_done_closed", "test_logs",
+                   "test_throttle_fallback",
                    "test_limits", "test_ready", "test_install",
                    "test_fix_split_board", "test_mon_apply",
                    "test_board_scan", "test_run_preflight"],

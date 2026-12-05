@@ -4815,6 +4815,17 @@ def cmd_report(args):
 def cmd_done(args):
     cfg, _ = load_config()
     task = assert_task_allowed(args.id, cfg)
+    col = task_column(args.id, cfg["projectId"])
+    # Повторный `done` по закрытой карте ничего не закрывает (карта уже в
+    # «Готово» и `complete` уже вызван): он только дописывает ЕЩЁ ОДИН
+    # РЕЗУЛЬТАТ-блок в заметку (рецидивы 10-17, 17.11, 19.11). Отказ — до
+    # любой записи: заметка не тронута, remediation — `report`.
+    if col == col_id(cfg, "done"):
+        die(f"{args.id}: карта уже закрыта — стоит в колонке «Готово», "
+            "повторный done не дописывает результат, заметка не тронута.\n"
+            f"  дописать итог: sing.py report {args.id} \"...\"\n"
+            "  открыть заново: вернуть карту в «В работе» (move) и пройти "
+            "done ещё раз")
     if not args.report and not args.no_report:
         die(f"{args.id}: нужен результат — что сделано, чем проверено, каким коммитом.\n"
             f"  sing.py done {args.id} --report \"итог одной фразой\n"
@@ -4829,7 +4840,6 @@ def cmd_done(args):
     # штатным путём: `done` по задаче из очереди закрывал её с РЕЗУЛЬТАТОМ, но
     # вообще без ПЛАНА. Наблюдали на живой сессии — карточка T-fcbdb208.
     if not args.no_plan and "ПЛАН (" not in note_to_text(task.get("note")):
-        col = task_column(args.id, cfg["projectId"])
         if col != col_id(cfg, "wip"):
             die(f"{args.id}: задача не бралась в работу — ни ПЛАНа в карточке, ни "
                 "колонки «в работе».\n"
