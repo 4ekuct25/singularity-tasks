@@ -1265,6 +1265,28 @@ class NoteConcurrencyTest(EditBase):
         note = STATE["tasks"]["T-in-a"]["note"]
         self.assertIn("промежуточный итог", note)
 
+    def test_list_first_line_append_is_silent(self):
+        """Канонический формат скилла: план/отчёт начинается со строки «- ».
+        _body_ops уносит list-строку в заметку БЕЗ дефиса, поэтому сырой
+        маркер (с дефисом) не находится в перечитанном тексте никогда —
+        ложный ⚠ на каждой такой дописи (инцидент 11-17, план, ушедший
+        целиком, но «не подтвердившийся»)."""
+        r = self.cli("report", "T-in-a",
+                     "- references/api.md: новая ловушка\n- второй пункт")
+        self.assertNotIn("не подтвердился", r.stderr,
+                         "ложная тревога на дописи со строки «- »")
+        note = STATE["tasks"]["T-in-a"]["note"]
+        self.assertIn("references/api.md", note)
+        self.assertIn("второй пункт", note)
+
+    def test_clobbered_list_first_line_still_warns(self):
+        """Нормализация маркера не глушит верификацию: настоящий clobber
+        на дописи со строки «- » по-прежнему даёт явный ⚠."""
+        STATE["clobber_after_patch"] = True
+        r = self.cli("report", "T-in-a", "- второй append — его перебили")
+        self.assertIn("не подтвердился", r.stderr,
+                      "clobber list-дописи прошёл молча")
+
     def test_clobbered_report_warns_but_still_succeeds(self):
         """Два параллельных append: маркер второго не живёт — команда
         обязана сказать об этом явно, а не рапортовать тихим успехом."""
