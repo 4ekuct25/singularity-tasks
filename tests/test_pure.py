@@ -650,6 +650,34 @@ class BareTaskIdTest(unittest.TestCase):
             sing.warn_bare_ids(f"{self.FULL} ({self.LINK})")
         self.assertEqual("", out.getvalue())
 
+    # Suffixed-id экземпляра серии: id шаблона + «-ГГГГММДД». Весь токен —
+    # ОДИН id (операционные поля — references/ops.md «Повторяющиеся серии»);
+    # старая версия паттерна матчила базовый UUID внутри и вставляла ссылку
+    # СРЕДИ id (05.12, multihop: «T-…(url)…-20261130», дважды за сессию).
+    SUFFIXED = f"{FULL}-20261130"
+    SUFFIXED_LINK = f"https://web.singularity-app.com/#/?&id={FULL}-20261130"
+
+    def test_suffixed_series_id_gets_link_after_suffix(self):
+        new, n = sing.linkify_bare_task_ids(f"…на {self.SUFFIXED}")
+        self.assertEqual(n, 1)
+        self.assertIn(f"{self.SUFFIXED} ({self.SUFFIXED_LINK})", new,
+                      "ссылка обязана стоять ПОСЛЕ суффикса и вести на "
+                      "инстанс, а не врываться среди id")
+
+    def test_suffixed_id_already_linked_is_untouched(self):
+        text = f"{self.SUFFIXED} ({self.SUFFIXED_LINK})"
+        self.assertEqual(sing.linkify_bare_task_ids(text), (text, 0))
+
+    def test_suffixed_short_form_still_untouched(self):
+        # Короткая форма (8hex + дата) — задокументированное поведение:
+        # ни ссылки, ни предупреждения (ссылку не построить, человек найдёт
+        # инстанс по board/list). Фикс полной формы её не задет.
+        text = "инстанс T-12345678-20261130"
+        self.assertEqual(sing.linkify_bare_task_ids(text), (text, 0))
+        full, short = sing.bare_task_ids(text)
+        self.assertEqual(full, ())
+        self.assertEqual(short, ())
+
 
 # --------------------------------------------------------------------- заголовки
 
