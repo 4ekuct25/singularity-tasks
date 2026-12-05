@@ -42,7 +42,7 @@ python3 /Users/s.panchenko/Projects/singularityapp/scripts/sing.py <cmd>
   целиком, парсингом `--json`, разбором двойников и «почему next не предложил»,
   первым `--project`/`ready`, разбивкой/чек-листом, секциями и заметками
   проекта: шелл-метасимволы, дубли `done`, `set`/`note-edit`, контракт `--json`,
-  картинки, даты, дневник и fuzzy-двойники.
+  картинки, даты, дневник, fuzzy-двойники и повторяющиеся серии.
 - `references/diagnostics.md` — **REQUIRED при любой ошибке/предупреждении, не
   покрытом разделом «Диагностика» ниже**: симптом → что это и что делать.
 - `references/python-module.md` — **REQUIRED для пакетной работы** (import
