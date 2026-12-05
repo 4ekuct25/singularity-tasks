@@ -1075,7 +1075,8 @@ OAuth-сессии») подтверждена, а не унаследована
   callback `http://localhost:7777/oauth/callback`, токен в
   `~/.qwen/mcp-oauth-tokens.json` (plaintext, 0600; по умолчанию без шифрования);
   после согласия `qwen mcp list` — `singularity: Connected`. Выдал ли сервер
-  `refresh_token` — не проверено (содержимое файла токена не аудировалось).
+  `refresh_token` и каков TTL — без аудита файла токена не закрыто; см. блок
+  «Токен и истечение» ниже.
 - **`tools/list` — 52 инструмента (22 read / 30 write).** CRUD сущностей один в один с REST v2:
   `project_*`, `task_*` (включая `task_list_today`/`task_list_overdue`/
   `task_list_inbox`/`task_change_column`), `kanban_status_*`, `tag_*`,
@@ -1143,6 +1144,48 @@ resources/list` (сервер без метода отвечает `MethodNotFou
 словарь `attributes`, порог ~45 КБ, формы дат); данных (проекты/доска) у
 ресурсов нет — REST через `sing.py` остаётся единственным путём. Единственный
 новый для скилла факт — `NOTE_ENCRYPTED` выше.
+
+**Токен и истечение (live-сверка 2026-12-06, `T-54559fd1`).** Файл
+`~/.qwen/mcp-oauth-tokens.json` — JSON-**массив** записей по серверу (одна на
+MCP-сервер), mode 0600, атомарная запись; plaintext — клиент сам при записи
+предупреждает «MCP OAuth tokens are stored unencrypted … Set
+QWEN_CODE_FORCE_ENCRYPTED_FILE_STORAGE=true». Структура записи (код клиента
+0.28.4, поле в поле): `serverName`; `token: {accessToken, tokenType,
+refreshToken, scope, expiresAt}`; `clientId` (DCR-регистрация); `tokenUrl`;
+`mcpServerUrl`; `updatedAt` (epoch мс). `refreshToken`/`scope`/`expiresAt`
+присутствуют **только если сервер их выдал** в token-ответе
+(`expiresAt` = время обмена + `expires_in` в секундах). С
+`QWEN_CODE_FORCE_ENCRYPTED_FILE_STORAGE=true` — гибридное хранилище: сначала
+macOS Keychain (service `qwen-code-oauth`), иначе `mcp-oauth-tokens-v2.json`
+(AES-256-GCM; ключ — scrypt от hostname+username машины).
+
+- **Срок жизни:** `isTokenExpired` — токен **без** `expiresAt` (сервер не
+  прислал `expires_in`) считается **вечно живым**; с `expiresAt` — запас 5 мин.
+  **Refresh:** при подключении клиент валидирует токен; истёк и есть
+  `refreshToken` — тихий POST на `tokenUrl` (`grant_type=refresh_token`,
+  `client_id`, `resource` по RFC 8707), новый `accessToken` пишется в файл,
+  при отсутствии ротации старый `refreshToken` сохраняется. Неудача refresh —
+  запись **удаляется из файла** (`deleteCredentials`, клиент-код).
+- **Поведение при истечении:** файл пуст/запись удалена → следующий connect
+  получает `401` → клиент запоминает OAuth-требование из
+  `www-authenticate`, в `/mcp` сервер требует авторизацию; повторная
+  авторизация — **только интерактивная** (браузер + `/mcp`-диалог; headless
+  перееавторизоваться не может — см. п. 2 выше).
+- **Live (06.12):** токен, выданный 26.11 (`T-67dea07a`), жив 10+ дней — в
+  логах демона 04.12–06.12 (текущий + архив) ни одного `Refreshing expired
+  token` (INFO-уровень), ни одного сбоя refresh (ERROR), ни одного обмена;
+  т.е. либо TTL ≥ ~10,5 дней, либо сервер не шлёт `expires_in` (вечный по
+  клиентской логике) — **без файла не различить**. Метаданные авториз-сервера
+  без изменений с 26.11: `grant_types: authorization_code + refresh_token`,
+  `token_endpoint_auth_methods: none` (публичный клиент + PKCE S256), новые
+  относительно сентябрьской сверки ручки `/oauth/introspect` и
+  `/oauth/revoke`; TTL в метаданных не публикуется (introspection требует
+  сам токен).
+- ⚠ **Не закрыто без аудита файла** (разрешение пользователя, только имена
+  ключей, значения никуда не уходят): (а) выдаёт ли сервер `refreshToken`
+  (ключ `token.refreshToken` в записи); (б) фактический `expires_in` — TTL;
+  (в) время обмена — `updatedAt`. Всё остальное (структура, механика
+  refresh, поведение при неудаче) закрыто кодом 0.28.4.
 
 **Пересмотреть, если** вендор добавит `client_credentials`/device-flow (снимет п. 2) **и**
 скоуп или настройку с ограничением по проекту (снимет п. 3). Проверяется повторным
