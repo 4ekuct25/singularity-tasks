@@ -198,6 +198,23 @@ class RetryPolicyTest(unittest.TestCase):
         self.assertEqual(r["outcome"], "exit 1")
         self.assertNotIn("могло примениться", r["stderr"])
 
+    def test_429_says_limit_is_token_wide_and_names_alternatives(self):
+        """Инцидент 17.11: шесть прогонов board красные на GET /kanban-task-status,
+        голый отказ не говорил, что троттлится именно эта ручка и что при этом
+        работает — диагностика стоила лишних вызовов и ps-разбора. Отказ обязан
+        дать: имя ручки (строка отказа уже несёт «метод путь»), что счётчик
+        общий на токен, лимиты 100/мин и 1000/час, и работающую альтернативу."""
+        r = self.call([ra(0.05)] * 9)
+        self.assertEqual(r["outcome"], "exit 1")
+        self.assertIn("GET /task", r["stderr"])      # троттлённая ручка
+        self.assertIn("общий на токен", r["stderr"])
+        self.assertIn("100/мин", r["stderr"])
+        self.assertIn("1000/час", r["stderr"])
+        self.assertIn("doctor", r["stderr"])          # работающая альтернатива
+        # Контроль: подсказка 5xx («могло примениться») не попадает в 429 —
+        # сервер отказался ОБСЛУЖИТЬ запрос, значит не выполнял его.
+        self.assertNotIn("могло примениться", r["stderr"])
+
     def test_4xx_is_never_retried(self):
         r = self.call([(404, {}, {"error": "no such task"})] * 9)
         self.assertEqual(r["attempts"], 1)
