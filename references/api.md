@@ -1099,6 +1099,51 @@ OAuth-сессии») подтверждена, а не унаследована
   (2026-11-26, решение пользователя):** в `~/.qwen/settings.json` у сервера
   `excludeTools` на все 30 write-инструментов — подключение read-only.
 
+**MCP Resources (live-сверка 2026-12-06, `T-97a57008`).** Сервер отдаёт
+**статические** ресурсы (документация, без данных). `resources/read`
+имплементован: на несуществующий URI — штатный `-32002 Resource not found`, а
+не `Method not found`, то есть capability заявлена. Найденные live через
+`read_mcp_resource` сессии:
+
+- `singularity://glossary` — глоссарий (9 терминов) + семантическая модель;
+- `singularity://filter-syntax` — suffix-операторы фильтров
+  (`eq/ne/lt/lte/gt/gte/isSet/in`), sparse `fields=…`, `maxCount`/`offset`;
+  **MCP-тулы по умолчанию `maxCount=50`** (REST-скан `sing.py` держит окно 200);
+- `singularity://docs/note-delta-format` — Quill Delta: JSON-строка, корень —
+  массив (не `{"ops":…}` — совпадает с разделом «Подводные камни»),
+  `""`/`[{"insert":"\n"}]` = стирание заметки; **новое для скилла:** у
+  парольных задач поле `crypted` непусто и `note` — placeholder, **каждое
+  письмо в `note` отклоняется `NOTE_ENCRYPTED`** (не ретраить и не дописывать).
+- Отсутствуют (live-проба, тот же `-32002`): `//context`, `//my-context`,
+  `//projects`, `//tags`, `//docs`, `//docs/overview`, `//docs/toolsets`,
+  `//docs/pagination`. Данных ресурсов нет: у `get_my_context` четыре секции,
+  у `glossary` и `filter-syntax` есть ресурсы, `projects`/`tags` — только тул;
+  live-сверка: `get_my_context` отдаёт статические секции дословно как ресурсы —
+  это и есть «фолбэк для клиентов без Resources» из описания тула.
+- **Полный `resources/list` из сессии недоступен:** метод не выставлен тулом,
+  роут демона `GET /workspace/mcp/:server/resources` требует токен демона
+  (credentials), вики ресурсы не документирует. Перечень выше — найденные URI
+  (кандидаты по мотивам `get_my_context` и cross-ссылок исчерпаны); полнота
+  набора не доказана.
+
+**Qwen Code (0.28.4, код бандла + доки в бандле) ресурсы использует.**
+Discovery при каждом подключении: `connect + tools/list + prompts/list +
+resources/list` (сервер без метода отвечает `MethodNotFound` → пустой список,
+не ошибка). Найденное — в in-memory `ResourceRegistry` по серверу, **на диск не
+пишется** (`~/.qwen/mcp/` ресурсов не содержит). Поверхности: диалог `/mcp`
+(счётчик + «View resources»), синтаксис `@singularity:<uri>` (автодополнение;
+контент вливается в промпт), тул `read_mcp_resource` (только trusted-папки).
+«Cacheable» из описания тулов — in-memory response-кэш SDK на `resources/list`
+и `resources/read` (`CACHEABLE_RESULT_METHODS`, `InMemoryResponseCacheStore`,
+дефолт 512 записей; список сбрасывается по `notifications/resources/list_changed`):
+кэш живёт внутри сессии, между сессиями ресурсы перечитываются.
+
+**Вердикт для скилла: ничего не меняет.** Ресурсы — статическая документация,
+подмножество уже задокументированного здесь (Quill Delta у нас детальнее:
+словарь `attributes`, порог ~45 КБ, формы дат); данных (проекты/доска) у
+ресурсов нет — REST через `sing.py` остаётся единственным путём. Единственный
+новый для скилла факт — `NOTE_ENCRYPTED` выше.
+
 **Пересмотреть, если** вендор добавит `client_credentials`/device-flow (снимет п. 2) **и**
 скоуп или настройку с ограничением по проекту (снимет п. 3). Проверяется повторным
 прогоном `tools/mcp-probe.py` и чтением обеих метаданных:
