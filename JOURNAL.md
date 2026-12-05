@@ -6,6 +6,13 @@
 > `archive/JOURNAL-2026-11.md`, 2026-11-01 … 2026-11-28, 33 записей) —
 > история не потеряна, ищи там. Порядок записей — сверху новые.
 
+## 2026-12-05 22:42 — docs(api.md): ловушка вывода `projects` — сортировка по title, без `parentOrder` (T-5c86daba)
+**Что:** references/api.md, раздел проектов — новый ⚠-пункт: вывод `sing.py projects` (и `--json`) отсортирован по `title` и не содержит `parentOrder`; приложение сортирует подпроекты по `parentOrder`, поэтому «уже в порядке»-список вводит в заблуждение; для работы с порядком — модуль `all_projects()`.
+**Почему:** live 05.12 (T-5c86daba, assistant): алфавитизация 29 подпроектов «ИИ проектов» — `--json`-список выглядел алфавитным, а по `parentOrder` 8 проектов стояли вне алфавита (10000–11320); реальный порядок читался только через сырой модуль.
+**Как проверено:** `cmd_projects` в scripts/sing.py: обе ветки (текст/`--json`) — `sorted(items, key=... "title")`, json-контракт — ровно 5 полей (id/title/parent/depth/archived); live: 29/29 `PATCH /project/{id}` подтверждены перечитыванием по id, свежий список по `parentOrder` = алфавитный. Раскатка `tools/install.sh` — 3 цели (agents/claude/antigravity), `--check` rc=0, бэкапы в `~/.singularity-tasks-backup/`.
+**Откат:** `git revert` коммита (только документация); раскатанные копии — из `~/.singularity-tasks-backup/<цель>`.
+
+<!-- j-sess: e13504fb-9d1c-4f62-9e2a-7c9b9a4f5957 -->
 ## 2026-12-05 19:25 — ops.md: «Сверка и закрытие в окне 429 (после волны параллельных сессий)» (T-20048690)
 **Что:** новый подраздел в references/ops.md после «Сверка доски: контракт --json»: (1) после волны N параллельных сессий дисплейные ручки — прежде всего `GET /tag` (agent-тег в start/done/show) — держат 429 десятки минут, CLI-повторы не проходят; (2) свёрка досок без CLI — `sing.fetch_tasks(pid, include_archived=True)` (ручка `/task?projectId=`, свой счётчик): raw-задача несёт `note`/`checked`/`journalDate`/`start`; (3) закрытие карты при заблокированном `done` — операции `cmd_done` без `mark_agent` (note_append → set_task_fields(NOTE_WATCHED) → move_to_column → POST complete); (4) ловушка: неудачные done/report-повторы дублируют допись (note_append раньше mark_agent) — дедуп по ops.
 **Почему:** волна 3 оркестрации (27 параллельных sing-сессий, 05.12) выжегла общий бюджет `/tag`: `start`/`done` по мониторинговой карте упали на 429 30+ мин; свёрка 28 досок через CLI `board --json` (subprocess) ест 3–4 ручки и на первой доске заняла ~4 мин; карта закрыта модульным API, а 3 упавших `done --no-plan` дописали отчёт 4-кратно.
