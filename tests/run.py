@@ -60,7 +60,7 @@ import support  # noqa: E402
 GROUPS = {"fast": ["test_pure", "test_retry", "test_claim", "test_json",
                    "test_edit", "test_done_closed", "test_logs",
                    "test_throttle_fallback",
-                   "test_limits", "test_ready", "test_install",
+                   "test_limits", "test_429_lock", "test_ready", "test_install",
                    "test_fix_split_board", "test_mon_apply",
                    "test_board_scan", "test_run_preflight"],
           "live": ["test_live"]}
@@ -90,6 +90,12 @@ ENV_REFUSALS = (
     ("Сеть недоступна", "сетевой отказ: таймаут или обрыв соединения (трекер или "
                         "локальная сеть) — не регрессия скилла; развилку "
                         "разрешает повтор упавшего класса в изоляции"),
+    # Литерал из sing.LOCK_429_MARK (die lock429_refuse, код 75): межпроцессный
+    # 429-лок открыт — набор не имел права гоняться в окне, падение не говорит
+    # о регрессии.
+    ("429-окно", "отказ трекера: межпроцессный 429-лок открыт — набор не "
+                 "гоняется в окне, попробуй позже (осознанно: "
+                 "SINGULARITY_NO_429_LOCK=1)"),
 )
 
 # Второй класс — запись, которая НЕ ПОДТВЕРДИЛАСЬ перечитыванием. Он отличается
@@ -301,6 +307,29 @@ def run_slow():
                             os.path.join(REPO, "tools", "check-retry.py")]) == 0
 
 
+@contextlib.contextmanager
+def no_429_lock():
+    """Выключить межпроцессный 429-лок на время прогона (быстрого и slow).
+
+    Сценарии набора долбят заглушку 429, и каждый хит открывает РЕАЛЬНЫЙ лок
+    в $HOME: он живёт 15 минут и начинает отказывать ВСЕМ остальным тестам —
+    прогон 06.12: 155 отказов «429-окно» от лока, открытого первым
+    429-сценарием. Быстрый и slow наборы меряют retry-политику, и лок дал
+    для этого ровно `SINGULARITY_NO_429_LOCK=1` (обход для замеров).
+    Живой набор переключать нельзя: там лок и есть проверяемое, и настоящий
+    429 обязан открыть настоящий лок.
+    """
+    prev = os.environ.get("SINGULARITY_NO_429_LOCK")
+    os.environ["SINGULARITY_NO_429_LOCK"] = "1"
+    try:
+        yield
+    finally:
+        if prev is None:
+            os.environ.pop("SINGULARITY_NO_429_LOCK", None)
+        else:
+            os.environ["SINGULARITY_NO_429_LOCK"] = prev
+
+
 def live_preflight(run=subprocess.run):
     """Проба троттлинга перед live-блоком: один `GET /project` — ПЕРВАЯ
     операция набора (черновой проект создаётся на этой же ручке), поэтому
@@ -322,6 +351,13 @@ def live_preflight(run=subprocess.run):
         print(f"проба троттлинга: {first}")
         print("окно троттлинга (429) — live-прогон не выполнен, попробуй "
               "позже: набор не запускался, вердикта нет.")
+        return False
+    # Литерал из sing.LOCK_429_MARK: проба умерла до запроса на живом
+    # межпроцессном локе — то же «окно, попробуй позже», вердикта нет.
+    if "429-окно" in p.stderr:
+        print(f"проба троттлинга: {first}")
+        print("межпроцессный 429-лок открыт — live-прогон не выполнен, "
+              "попробуй позже: набор не запускался, вердикта нет.")
         return False
     print(f"проба троттлинга: {first} — продолжаю: среду разбирает сам набор "
           "(env_refusals)")
@@ -379,9 +415,11 @@ def main():
     ok = True
     if group in ("fast", "all"):
         print("=== fast: без сети и без токена ===")
-        ok &= run_group(GROUPS["fast"], verbosity, label="fast")
+        with no_429_lock():
+            ok &= run_group(GROUPS["fast"], verbosity, label="fast")
     if group == "slow":
-        ok &= run_slow()
+        with no_429_lock():
+            ok &= run_slow()
     if group in ("live", "all"):
         print("\n=== live: живой трекер, черновой подпроект zz- ===")
         if live_preflight():

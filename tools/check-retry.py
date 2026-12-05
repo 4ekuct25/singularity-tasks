@@ -288,6 +288,11 @@ def cli_check():
 
 def main():
     verbose = "-v" in sys.argv
+    # Сценарии долбят заглушку 429 — без выключателя каждый хит открывал бы
+    # РЕАЛЬНЫЙ межпроцессный лок в $HOME и отказывал остальным сессиям на
+    # 15 минут. Здесь измеряется retry-политика — ровно то, для чего лок
+    # дал SINGULARITY_NO_429_LOCK=1.
+    os.environ["SINGULARITY_NO_429_LOCK"] = "1"
     if "--cli" in sys.argv:
         return cli_check()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Stub)

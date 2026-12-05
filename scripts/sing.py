@@ -24,6 +24,7 @@ import email.utils
 import http.client
 import json
 import os
+import random
 import re
 import ssl
 import subprocess
@@ -854,6 +855,116 @@ def rate_report():
     return lines
 
 
+# --------------------------------------------------------------------- межпроцессный 429-лок
+#
+# Очередь внутри ОДНОЙ команды упреждает (rate_pause), но счётчик общий на
+# ТОКЕН: параллельные сессии тратят его же и в цифрах процесса не видны.
+# Замер 16.11 21:01–22:15Z: ~56 бессмысленных 429-хитов от одних лишь двух
+# суб-сессий подпитывали штрафное окно, росвшее 42 мин — 7 ч (T-d158f17a).
+# Лок делает окно видимым ВСЕМ процессам токена: любой 429 (любая ручка)
+# пишет файл, следующий процесс отказывается ДО запроса — без 4×9 с и без
+# новых хитов, которые окно продлевают.
+#
+# Форма файла: {"first_ts": …, "until_ts": …}. Первое окно 15 мин (минимум
+# из наблюдаемых), каждый 429 ПОСЛЕ истечения — удвоение (15→30→60), кап 3 ч:
+# наблюдаемый максимум 7 ч, и кап держит человека в контуре — дольше ждать
+# слепым нельзя. Jitter ±10% при записи: параллельные процессы, проснувшиеся
+# одновременно, не должны будить друг друга одним и тем же дедлайном.
+#
+# В момент истечения — ОДИН пробой на ручку: 200 → снять лок (эпизод окончен,
+# следующий начнётся с 15, а не с удвоенного), 429 → удвоить и отказ. Лок
+# консервативный намеренно: 200 на одной паре не доказывает восстановление
+# другой, но пропускать окно и подливать в штраф — дороже лишней 15-минутной
+# паузы.
+LOCK_429_DIR = os.path.expanduser("~/.config/singularity-tasks")
+LOCK_429_FILE = os.path.join(LOCK_429_DIR, "429-lock.json")
+LOCK_429_FIRST = 15 * 60        # первое окно, сек
+LOCK_429_MAX = 3 * 3600         # кап удвоения, сек
+LOCK_429_JITTER = 0.10          # ±10% при записи
+LOCK_429_CODE = 75              # свой код: «окно, повторять нельзя» — не ошибка для расследования
+
+# Строка, по которой run.py (preflight и env_refusals) отличает лок от HTTP 429:
+# первое слово отказа. Не переименовывать — набор краснеет, а не перестанет молчать.
+LOCK_429_MARK = "429-окно"
+
+
+def lock429_read():
+    """Содержимое лока или None. Битый файл — None (fail-open): сломанный лок
+    не должен блокировать всё навсегда, а без лока работает старый путь."""
+    try:
+        with open(LOCK_429_FILE) as f:
+            data = json.load(f)
+        return data if (float(data["first_ts"]), float(data["until_ts"])) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def lock429_write(first_ts, until_ts):
+    """Атомарная запись: tmp + rename, чтобы соседний процесс не прочёл полфайла."""
+    try:
+        os.makedirs(LOCK_429_DIR, exist_ok=True)
+        tmp = f"{LOCK_429_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"first_ts": first_ts, "until_ts": until_ts}, f)
+        os.replace(tmp, LOCK_429_FILE)
+    except OSError:
+        pass  # лок — оптимизация отказа, не критичный путь
+
+
+def lock429_clear():
+    try:
+        os.remove(LOCK_429_FILE)
+    except OSError:
+        pass
+
+
+def lock429_refuse(until_ts):
+    now = time.time()
+    mins = max(1, int(round((until_ts - now) / 60)))
+    when = time.strftime("%H:%M", time.localtime(until_ts))
+    die(f"{LOCK_429_MARK} (межпроцессный лок): сервер не отвечает до {when} "
+        f"({mins} мин); повторять нельзя — каждый 429 продлевает штрафное окно.\n"
+        f"  осознанно обойти (замеры): SINGULARITY_NO_429_LOCK=1",
+        code=LOCK_429_CODE)
+
+
+def lock429_mark():
+    """Получен 429: отметить окно. Возвращает новый until_ts (None — лок выключен).
+
+    Живой лок не трогает: окно уже открыто, и 429 внутри него его не продлевает
+    (продлевает только 429 ПОСЛЕ истечения — это и есть удвоение). Длительность
+    берётся из истёкшего окна: 15→30→60, кап 3 ч, jitter ±10%.
+    """
+    if os.environ.get("SINGULARITY_NO_429_LOCK"):
+        return None
+    now = time.time()
+    old = lock429_read()
+    if old and now < old["until_ts"]:
+        return old["until_ts"]
+    duration = LOCK_429_FIRST
+    if old:
+        duration = min((old["until_ts"] - old["first_ts"]) * 2.0, LOCK_429_MAX)
+    duration *= 1.0 + random.uniform(-LOCK_429_JITTER, LOCK_429_JITTER)
+    lock429_write(now, now + duration)
+    return now + duration
+
+
+def lock429_guard():
+    """Перед ПЕРВОЙ попыткой: живой лок — отказ без единого запроса.
+
+    Возвращает True, если запрос, который пойдёт, — пробой истёкшего окна
+    (200 снимет лок, 429 удвоит). Лок выключен или файла нет — False.
+    """
+    if os.environ.get("SINGULARITY_NO_429_LOCK"):
+        return False
+    lock = lock429_read()
+    if not lock:
+        return False
+    if time.time() < lock["until_ts"]:
+        lock429_refuse(lock["until_ts"])
+    return True
+
+
 # В standalone-сборках Python (uv / python-build-standalone) на macOS OpenSSL по умолчанию
 # читает /private/etc/ssl/cert.pem (~123 CA), где отсутствуют новые корневые сертификаты
 # вроде GlobalSign Root R46, которым подписан api.singularity-app.com. При отсутствии явного
@@ -941,6 +1052,7 @@ def request(method, path, query=None, body=None, soft=False):
     net_attempts = NET_RETRIES if idempotent else 1
     bucket = rate_bucket(method, path)
     attempt, waited = 0, 0.0
+    post_expiry_probe = False
     while True:
         attempt += 1
         # Упреждающая пауза идёт ДО отправки и только когда счётчик этой ручки на
@@ -953,12 +1065,20 @@ def request(method, path, query=None, body=None, soft=False):
         # вслепую — и пауза на каждой из четырёх попыток превратила бы один запрос
         # в четыре минуты сна вместо внятного отказа за 9 с.
         if attempt == 1:
+            # Лок проверяется ПЕРВЫМ: на живом окне и спать, и слать запрос —
+            # подливать в штраф. Пробой истёкшего окна — это сам запрос.
+            post_expiry_probe = lock429_guard()
             rate_pause(bucket)
         rate_spend(bucket)
         try:
             with urllib.request.urlopen(
                 req, timeout=NET_TIMEOUT, context=build_ssl_context()
             ) as resp:
+                # 200 на пробое истёкшего окна: эпизод окончен — следующий
+                # начнётся с 15 мин, а не с удвоенного.
+                if post_expiry_probe:
+                    lock429_clear()
+                    post_expiry_probe = False
                 rate_note(bucket, resp.headers)
                 raw = resp.read().decode()
                 return json.loads(raw) if raw.strip() else {}
@@ -970,8 +1090,18 @@ def request(method, path, query=None, body=None, soft=False):
             if e.code == HTTP_THROTTLED:
                 # 429 — сервер ОТКАЗАЛСЯ обслужить запрос, то есть не выполнил его.
                 # Это единственный класс отказа, где повтор безопасен для любого
-                # метода: второго объекта он создать не мог. Сколько ждать — говорит
-                # сервер (Retry-After), а не мы; своя пауза только если он молчит.
+                # метода: второго объекта он создать не мог.
+                #
+                # Межпроцессный лок включён — окно ДОКАЗАНО открытым, и каждый
+                # дальнейший хит подливает в штраф (замер 16.11: ~56 хитов от двух
+                # суб-сессий, окно росло до 7 ч): отказываем сразу с новым дедлайном,
+                # THROTTLE_RETRIES на 429 не вступают. Старый путь с повторами —
+                # только под SINGULARITY_NO_429_LOCK=1 (замеры), где mark() — no-op.
+                until = lock429_mark()
+                if until is not None:
+                    lock429_refuse(until)
+                # Сколько ждать — говорит сервер (Retry-After), а не мы;
+                # своя пауза только если он молчит.
                 limit, pause = THROTTLE_RETRIES, retry_after(e.headers)
                 if pause is None:
                     pause = NET_BACKOFF * attempt
