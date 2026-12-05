@@ -767,6 +767,108 @@ class NoteEditLiveTest(LiveBase):
                           "тестовые данные не убраны")
 
 
+class NoteUnloadTest(LiveBase):
+    """Write-путь `note-unload` на живом трекере: часть заметки ДО якоря
+    уходит в заметку проекта (архив), на карте остаётся хвост с маркером и
+    ссылкой на архив, колонка не сдвигается, а бэкап исходной заметки
+    побайтово лежит на диске. Срез — сырые ops, не «пересборка из текста»:
+    list-форматирование обязан пережить его; контрольный красный — мутация
+    note_slice (сломать склейку — тест красный).
+
+    Один тест на весь путь намеренно: каждая команда здесь — запросы к живому
+    трекеру, а прогоны подряд он не держит (429)."""
+
+    BACKUP_DIR = os.path.expanduser("~/.singularity-note-backups")
+    ANCHOR = "Анкер: новый раздел"
+    # «- » в тексте заметки _body_ops превращает в list-атрибут: литеральных
+    # дефисов в insert не остаётся, поэтому сверки — по тексту без дефисов +
+    # по сырым ops (list-атрибут обязан пережить срез).
+    HEAD_TEXT = "Цель: live-проверка note-unload\nстарая часть 1\nстарая часть 2"
+    NOTE_TEXT = "\n".join(["Цель: live-проверка note-unload", "- старая часть 1",
+                           "- старая часть 2", ANCHOR, "хвост карточки",
+                           "- хвостовой пункт"])
+
+    def _sweep_backups(self, tid):
+        """Снять только бэкапы ЭТОЙ задачи: каталог общий, чужие файлы не трогать."""
+        if not os.path.isdir(self.BACKUP_DIR):
+            return
+        for name in os.listdir(self.BACKUP_DIR):
+            if name.startswith(f"{tid}-"):
+                os.remove(os.path.join(self.BACKUP_DIR, name))
+
+    def raw_note(self, tid):
+        """Сырая заметка трекера: delta как СТРОКА, а не рендеренный текст (см. api.md)."""
+        note = self.sing.request("GET", f"/task/{tid}")["note"]
+        if isinstance(note, (list, dict)):
+            return json.dumps(note, ensure_ascii=False)
+        return note
+
+    def test_head_moves_to_archive_tail_stays_column_untouched(self):
+        # 1. Заметка проекта — будущий архив
+        out = self.cli("notes", "--add", "zz: архив заметок",
+                       "--text", "прод через ansible").stdout
+        archive_id = out.split(":")[0].strip()
+        self.assertTrue(archive_id.startswith("T-"), out)
+        self.addCleanup(self.cli, "notes", "--rm", archive_id, "--yes")
+
+        # 2. Карта с заметкой: старая часть + якорь + хвост
+        out = self.cli("add", "zz: разгрузка заметки",
+                       "--note", self.NOTE_TEXT).stdout
+        line = next(s for s in out.splitlines() if "создана в колонке" in s)
+        tid = line.split(":")[0].strip()
+        self.assertTrue(tid.startswith("T-"), out)
+        self.addCleanup(self._sweep_backups, tid)
+        before = self.raw_note(tid)
+        col_before = self.column_of(tid)
+
+        # 3. Разгрузка в ЯВНЫЙ архив: общий черновик проекта может держать
+        #    больше одной заметки, догадываться о ней команде нечего
+        p = self.cli("note-unload", tid, "--anchor", self.ANCHOR,
+                     "--note-id", archive_id)
+
+        # 4. Карта: начинается с якоря, архивной части нет, маркер со ссылкой
+        card_text = self.note_of(tid)
+        self.assertTrue(card_text.startswith(self.ANCHOR),
+                        f"карта не начинается с якоря: {card_text[:60]!r}")
+        self.assertNotIn("старая часть 1", card_text, "архивная часть на карте")
+        self.assertIn("разгружена", card_text, "маркера разгрузки на карте нет")
+        self.assertIn(archive_id, card_text, "ссылки на архив в маркере нет")
+
+        # 5. Архив: старое содержимое + срез до якоря цел, list-форматирование
+        #    пережило срез
+        archive = self.sing.request("GET", f"/task/{archive_id}")
+        arch_text = self.sing.note_to_text(archive.get("note"))
+        self.assertIn(f"Архив заметки {tid}", arch_text, "шапки архива нет")
+        self.assertIn("прод через ansible", arch_text,
+                      "старое содержимое архива потеряно")
+        self.assertIn(self.HEAD_TEXT, arch_text,
+                      f"срез до якоря нецел: {arch_text!r}")
+        list_attrs = [op.get("attributes", {}).get("list")
+                      for op in self.sing.note_ops(archive.get("note"))
+                      if isinstance(op, dict)
+                      and op.get("attributes", {}).get("list")]
+        self.assertEqual(len(list_attrs), 2,
+                         f"list-форматирование не пережило срез: {list_attrs}")
+
+        # 6. Колонка не сдвинулась: команда проверяет сама, но факт сверяется
+        #    ещё раз перечитыванием
+        self.assertEqual(self.column_of(tid), col_before, "колонка сдвинулась")
+
+        # 7. Бэкап: путь напечатан, файл == сырая заметка до PATCH побайтово
+        backup_line = next((ln for ln in p.stdout.splitlines()
+                            if ln.strip().startswith("бэкап:")), None)
+        self.assertIsNotNone(backup_line, "путь бэкапа не напечатан")
+        backup_path = backup_line.split("бэкап:", 1)[1].strip()
+        with open(backup_path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before,
+                             "бэкап не совпадает с исходной заметкой побайтово")
+
+        # Уборка в том же заходе: карта удалена и перечитана
+        self.sing.request("DELETE", f"/task/{tid}")
+        self.assertIsNone(self.sing.request("GET", f"/task/{tid}", soft=True),
+                          "тестовые данные не убраны")
+
+
 class FreshProjectKanbanTest(LiveBase):
     """СВЕЖИЙ проект, в приложении не открытый и в канбан руками не переключённый:
     `init --apply` обязан разложить роли по СИСТЕМНЫМ колонкам и не завести ни одной
