@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, "/Users/s.panchenko/Projects/singularityapp/scripts")
 import sing
 
-cfg = sing.find_config()             # привязка из cwd
+cfg, _ = sing.load_config()          # настройки и путь к файлу привязки
 pid = cfg["projectId"]
 tasks = sing.board_tasks(pid)        # сырые task-объекты со всеми полями
 t = tasks[0]
@@ -47,7 +47,8 @@ import json, subprocess, sys
 sys.path.insert(0, "/Users/s.panchenko/Projects/singularityapp/scripts")
 import sing
 
-pid = sing.find_config()["projectId"]
+cfg, _ = sing.load_config()
+pid = cfg["projectId"]
 by_id = {t["id"]: t for t in sing.board_tasks(pid)}
 board = json.loads(subprocess.run(
     [sys.executable,
